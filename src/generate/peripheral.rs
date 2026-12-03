@@ -1,6 +1,5 @@
 use regex::Regex;
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::fmt;
 use svd_parser::expand::{
     derive_cluster, derive_peripheral, derive_register, BlockPath, Index, RegisterPath,
@@ -11,16 +10,15 @@ use crate::config::Config;
 use crate::svd::{
     self, Cluster, ClusterInfo, MaybeArray, Peripheral, Register, RegisterCluster, RegisterInfo,
 };
-use log::{debug, trace, warn};
-use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream};
-use quote::{quote, ToTokens};
-use syn::{punctuated::Punctuated, Token};
+use log::{debug, trace};
+use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream};
+use quote::quote;
+use syn::punctuated::Punctuated;
 
 use crate::util::{
-    self, ident, name_to_ty, path_segment, type_path, unsuffixed, zst_type, DimSuffix, FullName,
-    BITS_PER_BYTE,
+    self, ident, name_to_ty, path_segment, type_path, DimSuffix, FullName, BITS_PER_BYTE,
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 
 use crate::generate::register;
 
@@ -85,6 +83,27 @@ pub fn render(p_original: &Peripheral, index: &Index, config: &Config) -> Result
             impl core::fmt::Debug for #p_ty {
                 fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
                     f.debug_struct(#name_str).finish()
+                }
+            }
+
+            #feature_attribute
+            impl #p_ty {
+                /// Returns the register block
+                #[inline(always)]
+                pub const fn regs() -> &'static #base::RegisterBlock {
+                    const BLOCK: #base::RegisterBlock =
+                        unsafe { #base::RegisterBlock::from_ptr(#address as *mut ()) };
+                    &BLOCK
+                }
+            }
+
+            #feature_attribute
+            impl core::ops::Deref for #p_ty {
+                type Target = #base::RegisterBlock;
+
+                #[inline(always)]
+                fn deref(&self) -> &Self::Target {
+                    Self::regs()
                 }
             }
         });
@@ -194,7 +213,6 @@ pub fn render(p_original: &Peripheral, index: &Index, config: &Config) -> Result
         &derive_infos,
         None,
         "Register block",
-        None,
         config,
     )?;
 
@@ -235,232 +253,9 @@ impl fmt::Display for DeriveInfo {
 
 #[derive(Clone, Debug)]
 struct RegisterBlockField {
-    syn_field: syn::Field,
     offset: u32,
     size: u32,
-    accessors: Vec<AccessType>,
-}
-
-#[derive(Clone, Debug)]
-struct Region {
-    rbfs: Vec<RegisterBlockField>,
-    offset: u32,
-    end: u32,
-    /// This is only used for regions with `rbfs.len() > 1`
-    pub ident: Option<String>,
-}
-
-impl Region {
-    fn size(&self) -> u32 {
-        self.end - self.offset
-    }
-    fn shortest_ident(&self) -> Option<String> {
-        let mut idents: Vec<_> = self
-            .rbfs
-            .iter()
-            .filter_map(|f| f.syn_field.ident.as_ref().map(ToString::to_string))
-            .collect();
-        if idents.is_empty() {
-            return None;
-        }
-        idents.sort_by(|a, b| {
-            // Sort by length and then content
-            match a.len().cmp(&b.len()) {
-                Ordering::Equal => a.cmp(b),
-                cmp => cmp,
-            }
-        });
-        Some(idents[0].to_owned())
-    }
-
-    fn common_ident(&self) -> Option<String> {
-        // https://stackoverflow.com/a/40296745/4284367
-        fn split_keep(text: &str) -> Vec<&str> {
-            let mut result = Vec::new();
-            let mut last = 0;
-            for (index, matched) in
-                text.match_indices(|c: char| c.is_numeric() || !c.is_alphabetic())
-            {
-                if last != index {
-                    result.push(&text[last..index]);
-                }
-                result.push(matched);
-                last = index + matched.len();
-            }
-            if last < text.len() {
-                result.push(&text[last..]);
-            }
-            result
-        }
-
-        let idents: Vec<_> = self
-            .rbfs
-            .iter()
-            .filter_map(|f| f.syn_field.ident.as_ref().map(ToString::to_string))
-            .collect();
-
-        if idents.is_empty() {
-            return None;
-        }
-
-        let x: Vec<_> = idents.iter().map(|i| split_keep(i)).collect();
-        let mut index = 0;
-        let first = &x[0];
-        // Get first elem, check against all other, break on mismatch
-        'outer: while index < first.len() {
-            for ident_match in x.iter().skip(1) {
-                if let Some(match_) = ident_match.get(index) {
-                    if match_ != &first[index] {
-                        break 'outer;
-                    }
-                } else {
-                    break 'outer;
-                }
-            }
-            index += 1;
-        }
-        if index <= 1 {
-            None
-        } else {
-            Some(match first.get(index) {
-                Some(elem) if elem.chars().all(|c| c.is_numeric()) => {
-                    first.iter().take(index).cloned().collect()
-                }
-                _ => first.iter().take(index - 1).cloned().collect(),
-            })
-        }
-    }
-
-    fn compute_ident(&self) -> Option<String> {
-        if let Some(ident) = self.common_ident() {
-            Some(ident)
-        } else {
-            self.shortest_ident()
-        }
-    }
-
-    fn is_union(&self) -> bool {
-        self.rbfs.len() > 1
-    }
-}
-
-/// FieldRegions keeps track of overlapping field regions,
-/// merging rbfs into appropriate regions as we process them.
-/// This allows us to reason about when to create a union
-/// rather than a struct.
-#[derive(Default, Debug)]
-struct FieldRegions {
-    /// The set of regions we know about.  This is maintained
-    /// in sorted order, keyed by Region::offset.
-    regions: Vec<Region>,
-}
-
-impl FieldRegions {
-    /// Track a field.  If the field overlaps with 1 or more existing
-    /// entries, they will be merged together.
-    fn add(&mut self, rbf: &RegisterBlockField) -> Result<()> {
-        // When merging, this holds the indices in self.regions
-        // that the input `rbf` will be merging with.
-        let mut indices = Vec::new();
-
-        let rbf_start = rbf.offset;
-        let rbf_end = rbf_start + rbf.size.div_ceil(BITS_PER_BYTE);
-
-        // The region that we're going to insert
-        let mut new_region = Region {
-            rbfs: vec![rbf.clone()],
-            offset: rbf.offset,
-            end: rbf_end,
-            ident: None,
-        };
-
-        // Locate existing region(s) that we intersect with and
-        // fold them into the new region we're creating.  There
-        // may be multiple regions that we intersect with, so
-        // we keep looping to find them all.
-        for (idx, f) in self.regions.iter_mut().enumerate() {
-            let f_start = f.offset;
-            let f_end = f.end;
-
-            // Compute intersection range
-            let begin = f_start.max(rbf_start);
-            let end = f_end.min(rbf_end);
-
-            if end > begin {
-                // We're going to remove this element and fold it
-                // into our new region
-                indices.push(idx);
-
-                // Expand the existing entry
-                new_region.offset = new_region.offset.min(f_start);
-                new_region.end = new_region.end.max(f_end);
-
-                // And merge in the rbfs
-                new_region.rbfs.append(&mut f.rbfs);
-            }
-        }
-
-        // Now remove the entries that we collapsed together.
-        // We do this in reverse order to ensure that the indices
-        // are stable in the face of removal.
-        for idx in indices.iter().rev() {
-            self.regions.remove(*idx);
-        }
-
-        new_region.rbfs.sort_by_key(|f| f.offset);
-
-        // maintain the regions ordered by starting offset
-        let idx = self
-            .regions
-            .binary_search_by_key(&new_region.offset, |r| r.offset);
-        match idx {
-            Ok(idx) => {
-                if new_region.size() == 0 {
-                    // add ArrayProxy
-                    self.regions.insert(idx, new_region);
-                } else {
-                    bail!(
-                        "we shouldn't exist in the vec, but are at idx {} {:#?}\n{:#?}",
-                        idx,
-                        new_region,
-                        self.regions
-                    );
-                }
-            }
-            Err(idx) => self.regions.insert(idx, new_region),
-        };
-
-        Ok(())
-    }
-
-    /// Resolves type name conflicts
-    pub fn resolve_idents(&mut self) -> Result<()> {
-        let idents: Vec<_> = {
-            self.regions
-                .iter_mut()
-                .filter(|r| r.rbfs.len() > 1)
-                .map(|r| {
-                    r.ident = r.compute_ident();
-                    r.ident.clone()
-                })
-                .collect()
-        };
-        self.regions
-            .iter_mut()
-            .filter(|r| r.ident.is_some())
-            .filter(|r| {
-                r.rbfs.len() > 1 && (idents.iter().filter(|&ident| ident == &r.ident).count() > 1)
-            })
-            .for_each(|r| {
-                let new_ident = r.shortest_ident();
-                warn!(
-                    "Found type name conflict with region {:?}, renamed to {new_ident:?}",
-                    r.ident
-                );
-                r.ident = new_ident;
-            });
-        Ok(())
-    }
+    accessors: Vec<Accessor>,
 }
 
 fn make_comment(size: u32, offset: u32, description: &str) -> String {
@@ -480,110 +275,14 @@ fn register_or_cluster_block(
     derive_infos: &[DeriveInfo],
     name: Option<&str>,
     doc: &str,
-    size: Option<u32>,
     config: &Config,
 ) -> Result<TokenStream> {
-    let mut rbfs = TokenStream::new();
     let mut accessors = TokenStream::new();
 
     let ercs_expanded = expand(ercs, path, derive_infos, config)
         .with_context(|| "Could not expand register or cluster block")?;
 
-    // Locate conflicting regions; we'll need to use unions to represent them.
-    let mut regions = FieldRegions::default();
-
-    for reg_block_field in &ercs_expanded {
-        regions.add(reg_block_field)?;
-    }
-
-    // We need to compute the idents of each register/union block first to make sure no conflicts exists.
-    regions.resolve_idents()?;
-    // The end of the region for which we previously emitted a rbf into `rbfs`
-    let mut last_end = 0;
-
     let span = Span::call_site();
-    for (i, region) in regions.regions.iter().enumerate() {
-        // Check if we need padding
-        let pad = region.offset - last_end;
-        if pad != 0 {
-            let name = Ident::new(&format!("_reserved{i}"), span);
-            let pad = util::hex(pad as u64);
-            rbfs.extend(quote! {
-                #name : [u8; #pad],
-            });
-        }
-
-        let mut region_rbfs = TokenStream::new();
-        let is_region_a_union = region.is_union();
-
-        for reg_block_field in &region.rbfs {
-            if is_region_a_union {
-                reg_block_field.accessors[0]
-                    .clone()
-                    .raw()
-                    .to_tokens(&mut accessors);
-            } else {
-                reg_block_field.syn_field.to_tokens(&mut region_rbfs);
-                Punct::new(',', Spacing::Alone).to_tokens(&mut region_rbfs);
-                reg_block_field.accessors[0].to_tokens(&mut accessors);
-            }
-            for a in &reg_block_field.accessors[1..] {
-                a.to_tokens(&mut accessors);
-            }
-        }
-
-        if !is_region_a_union {
-            rbfs.extend(region_rbfs);
-        } else {
-            // Emit padding for the items that we're not emitting
-            // as rbfs so that subsequent rbfs have the correct
-            // alignment in the struct.  We could omit this and just
-            // not updated `last_end`, so that the padding check in
-            // the outer loop kicks in, but it is nice to be able to
-            // see that the padding is attributed to a union when
-            // visually inspecting the alignment in the struct.
-            //
-            // Include the computed ident for the union in the padding
-            // name, along with the region number, falling back to
-            // the offset and end in case we couldn't figure out a
-            // nice identifier.
-            let name = Ident::new(
-                &format!(
-                    "_reserved_{i}_{}",
-                    region
-                        .compute_ident()
-                        .unwrap_or_else(|| format!("{}_{}", region.offset, region.end))
-                ),
-                span,
-            );
-            let pad = util::hex((region.end - region.offset) as u64);
-            rbfs.extend(quote! {
-                #name: [u8; #pad],
-            })
-        }
-        last_end = region.end;
-    }
-
-    if let Some(size) = size {
-        let pad = size
-            .checked_sub(last_end)
-            .ok_or_else(|| anyhow!("Incorrect block size"))?;
-        if pad > 0 {
-            let name = Ident::new("_reserved_end", span);
-            let pad = util::hex(pad as u64);
-            rbfs.extend(quote! {
-                #name : [u8; #pad],
-            });
-        }
-    }
-    let derive_debug = config.impl_debug.then(|| {
-        if let Some(feature_name) = &config.impl_debug_feature {
-            quote!(#[cfg_attr(feature = #feature_name, derive(Debug))])
-        } else {
-            quote!(#[derive(Debug)])
-        }
-    });
-
     let mut doc_alias = None;
     let block_ty = if let Some(name) = name {
         let ty = ident(name, config, "cluster", span);
@@ -595,24 +294,51 @@ fn register_or_cluster_block(
         Ident::new("RegisterBlock", span)
     };
 
-    let accessors = (!accessors.is_empty()).then(|| {
-        quote! {
-            impl #block_ty {
-                #accessors
-            }
+    let derive_debug = config.impl_debug.then(|| {
+        if let Some(feature_name) = &config.impl_debug_feature {
+            quote!(#[cfg_attr(feature = #feature_name, derive(Debug))])
+        } else {
+            quote!(#[derive(Debug)])
         }
     });
 
+    for rbf in &ercs_expanded {
+        for a in &rbf.accessors {
+            accessors.extend(a.tokens(rbf.offset));
+        }
+    }
+
     Ok(quote! {
-        #[repr(C)]
+        #[repr(transparent)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         #derive_debug
         #[doc = #doc]
         #doc_alias
         pub struct #block_ty {
-            #rbfs
+            ptr: *mut u8,
         }
 
-        #accessors
+        unsafe impl Send for #block_ty {}
+
+        impl #block_ty {
+            /// Creates a register block accessor for the given address.
+            ///
+            /// # Safety
+            ///
+            /// `ptr` must point to a register block of this type.
+            #[inline(always)]
+            pub const unsafe fn from_ptr(ptr: *mut ()) -> Self {
+                Self { ptr: ptr.cast() }
+            }
+
+            /// Returns the address of the register block.
+            #[inline(always)]
+            pub const fn as_ptr(self) -> *mut () {
+                self.ptr.cast()
+            }
+
+            #accessors
+        }
     })
 }
 
@@ -953,16 +679,8 @@ fn expand_cluster(
         Cluster::Single(info) => {
             let doc = make_comment(cluster_size, info.address_offset, &description);
             let name: Ident = ident(&info.name, config, "cluster_accessor", span);
-            let syn_field = new_syn_field(name.clone(), ty.clone());
-            let accessor = Accessor::Reg(RegAccessor {
-                doc,
-                name,
-                ty,
-                offset: info.address_offset,
-            })
-            .raw_if(false);
+            let accessor = Accessor::Reg(RegAccessor { doc, name, ty });
             cluster_expanded.push(RegisterBlockField {
-                syn_field,
                 offset: info.address_offset,
                 size: cluster_size,
                 accessors: vec![accessor],
@@ -1016,18 +734,15 @@ fn expand_cluster(
                 let note = (array_info.indexes().next().unwrap() != "0").then(||
                     format!("<div class=\"warning\">`n` is the index of {0} in the array. `n == 0` corresponds to `{first_name}` {0}.</div>", "cluster")
                 );
-                accessors.push(
-                    Accessor::Array(ArrayAccessor {
-                        doc,
-                        name: accessor_name.clone(),
-                        ty: ty.clone(),
-                        offset: info.address_offset,
-                        dim: array_info.dim,
-                        increment: array_info.dim_increment,
-                        note,
-                    })
-                    .raw_if(!array_convertible),
-                );
+                accessors.push(Accessor::Array(ArrayAccessor {
+                    doc,
+                    name: accessor_name.clone(),
+                    ty: ty.clone(),
+                    offset: info.address_offset,
+                    dim: array_info.dim,
+                    increment: array_info.dim_increment,
+                    note,
+                }));
                 if !sequential_indexes_from0 || !ends_with_index {
                     for (i, ci) in svd::cluster::expand(info, array_info).enumerate() {
                         let idx_name = ident(&ci.name, config, "cluster_accessor", span);
@@ -1036,26 +751,16 @@ fn expand_cluster(
                             ci.address_offset,
                             ci.description.as_deref().unwrap_or(&ci.name),
                         );
-                        accessors.push(
-                            Accessor::ArrayElem(ArrayElemAccessor {
-                                doc,
-                                name: idx_name,
-                                ty: ty.clone(),
-                                basename: accessor_name.clone(),
-                                i,
-                            })
-                            .raw_if(false),
-                        );
+                        accessors.push(Accessor::ArrayElem(ArrayElemAccessor {
+                            doc,
+                            name: idx_name,
+                            ty: ty.clone(),
+                            basename: accessor_name.clone(),
+                            i,
+                        }));
                     }
                 }
-                let array_ty = if array_convertible {
-                    new_syn_array(ty, array_info.dim)
-                } else {
-                    zst_type()
-                };
-                let syn_field = new_syn_field(accessor_name, array_ty);
                 cluster_expanded.push(RegisterBlockField {
-                    syn_field,
                     offset: info.address_offset,
                     size: if array_convertible {
                         cluster_size * array_info.dim
@@ -1072,17 +777,13 @@ fn expand_cluster(
                         ci.description.as_deref().unwrap_or(&ci.name),
                     );
                     let name = ident(&ci.name, config, "cluster_accessor", span);
-                    let syn_field = new_syn_field(name.clone(), ty.clone());
 
                     let accessor = Accessor::Reg(RegAccessor {
                         doc,
                         name,
                         ty: ty.clone(),
-                        offset: info.address_offset,
-                    })
-                    .raw_if(false);
+                    });
                     cluster_expanded.push(RegisterBlockField {
-                        syn_field,
                         offset: ci.address_offset,
                         size: cluster_size,
                         accessors: vec![accessor],
@@ -1126,16 +827,8 @@ fn expand_register(
             let span = Span::call_site();
             let ty = name_to_ty(ident(&ty_str, config, "register", span));
             let name: Ident = ident(&ty_name, config, "register_accessor", span);
-            let syn_field = new_syn_field(name.clone(), ty.clone());
-            let accessor = Accessor::Reg(RegAccessor {
-                doc,
-                name,
-                ty,
-                offset: info.address_offset,
-            })
-            .raw_if(false);
+            let accessor = Accessor::Reg(RegAccessor { doc, name, ty });
             register_expanded.push(RegisterBlockField {
-                syn_field,
                 offset: info.address_offset,
                 size: register_size,
                 accessors: vec![accessor],
@@ -1203,18 +896,15 @@ fn expand_register(
                 let note = (array_info.indexes().next().unwrap() != "0").then(||
                     format!("<div class=\"warning\">`n` is the index of {0} in the array. `n == 0` corresponds to `{first_name}` {0}.</div>", "register")
                 );
-                accessors.push(
-                    Accessor::Array(ArrayAccessor {
-                        doc,
-                        name: accessor_name.clone(),
-                        ty: ty.clone(),
-                        offset: info.address_offset,
-                        dim: array_info.dim,
-                        increment: array_info.dim_increment,
-                        note,
-                    })
-                    .raw_if(!array_convertible),
-                );
+                accessors.push(Accessor::Array(ArrayAccessor {
+                    doc,
+                    name: accessor_name.clone(),
+                    ty: ty.clone(),
+                    offset: info.address_offset,
+                    dim: array_info.dim,
+                    increment: array_info.dim_increment,
+                    note,
+                }));
                 if !sequential_indexes_from0 || !ends_with_index {
                     for (i, ri) in svd::register::expand(info, array_info).enumerate() {
                         let idx_name = ident(
@@ -1228,26 +918,16 @@ fn expand_register(
                             ri.address_offset,
                             ri.description.as_deref().unwrap_or(&ri.name),
                         );
-                        accessors.push(
-                            Accessor::ArrayElem(ArrayElemAccessor {
-                                doc,
-                                name: idx_name,
-                                ty: ty.clone(),
-                                basename: accessor_name.clone(),
-                                i,
-                            })
-                            .raw_if(false),
-                        );
+                        accessors.push(Accessor::ArrayElem(ArrayElemAccessor {
+                            doc,
+                            name: idx_name,
+                            ty: ty.clone(),
+                            basename: accessor_name.clone(),
+                            i,
+                        }));
                     }
                 };
-                let array_ty = if array_convertible {
-                    new_syn_array(ty, array_info.dim)
-                } else {
-                    zst_type()
-                };
-                let syn_field = new_syn_field(accessor_name, array_ty);
                 register_expanded.push(RegisterBlockField {
-                    syn_field,
                     offset: info.address_offset,
                     size: if array_convertible {
                         register_size * array_info.dim
@@ -1264,17 +944,13 @@ fn expand_register(
                         ri.description.as_deref().unwrap_or(&ri.name),
                     );
                     let name = ident(&ri.name, config, "register_accessor", span);
-                    let syn_field = new_syn_field(name.clone(), ty.clone());
 
                     let accessor = Accessor::Reg(RegAccessor {
                         doc,
                         name,
                         ty: ty.clone(),
-                        offset: info.address_offset,
-                    })
-                    .raw_if(false);
+                    });
                     register_expanded.push(RegisterBlockField {
-                        syn_field,
                         offset: ri.address_offset,
                         size: register_size,
                         accessors: vec![accessor],
@@ -1379,19 +1055,12 @@ fn cluster_block(
         let mod_items = render_ercs(&mut c.children, &mod_derive_infos, &cpath, index, config)?;
 
         // Generate the register block.
-        let cluster_size = match c {
-            Cluster::Array(_, array_info) if config.max_cluster_size => {
-                Some(array_info.dim_increment)
-            }
-            _ => None,
-        };
         let reg_block = register_or_cluster_block(
             &c.children,
             &path.new_cluster(&c.name),
             &mod_derive_infos,
             Some(&mod_name),
             &doc,
-            cluster_size,
             config,
         )?;
 
@@ -1412,22 +1081,4 @@ fn cluster_block(
             }
         })
     }
-}
-
-fn new_syn_field(ident: Ident, ty: syn::Type) -> syn::Field {
-    let span = Span::call_site();
-    syn::Field {
-        ident: Some(ident),
-        vis: syn::Visibility::Inherited,
-        attrs: vec![],
-        colon_token: Some(Token![:](span)),
-        ty,
-        mutability: syn::FieldMutability::None,
-    }
-}
-
-fn new_syn_array(ty: syn::Type, len: u32) -> syn::Type {
-    let span = Span::call_site();
-    let len = unsuffixed(len);
-    syn::parse_quote_spanned!( span => [#ty; #len] )
 }

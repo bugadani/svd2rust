@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   struct, its `take`/`steal` impl and the `DEVICE_PERIPHERALS` static
 - Add `Interrupt::MASK` constant with the bits of the valid interrupt numbers
   for RISC-V and Xtensa targets
+- Generate chiptool-style code: register blocks and registers are `Copy`
+  pointers with address-based accessors, each register has concrete `R` and `W`
+  types, and fields have no type aliases. `Periph` has `ADDRESS` instead of
+  `PTR`/`ptr()`, and each peripheral has `regs()`. Generated crates no longer
+  depend on `vcell`. `--atomics` is no longer supported
 
 ## [v0.37.1] - 2025-10-17
 

@@ -1,5 +1,5 @@
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::{quote, ToTokens};
+use quote::quote;
 
 use crate::util::unsuffixed;
 
@@ -10,80 +10,23 @@ pub enum Accessor {
     ArrayElem(ArrayElemAccessor),
 }
 
-#[derive(Clone, Debug)]
-pub enum AccessType {
-    Ref(Accessor),
-    RawRef(Accessor),
-}
-
 impl Accessor {
-    pub fn raw_if(self, flag: bool) -> AccessType {
-        if flag {
-            AccessType::RawRef(self)
-        } else {
-            AccessType::Ref(self)
-        }
-    }
-}
-
-impl AccessType {
-    pub fn raw(self) -> Self {
+    /// Accessor method of a register block.
+    ///
+    /// `offset` is the byte offset of one register. An array accessor uses its own offset.
+    pub fn tokens(&self, offset: u32) -> TokenStream {
         match self {
-            Self::RawRef(_) => self,
-            Self::Ref(a) => Self::RawRef(a),
-        }
-    }
-}
-
-impl ToTokens for AccessType {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        match self {
-            Self::Ref(Accessor::Reg(RegAccessor { doc, name, ty, .. })) => {
+            Self::Reg(RegAccessor { doc, name, ty }) => {
+                let offset = unsuffixed(offset);
                 quote! {
                     #[doc = #doc]
                     #[inline(always)]
-                    pub const fn #name(&self) -> &#ty {
-                        &self.#name
+                    pub const fn #name(self) -> #ty {
+                        unsafe { <#ty>::from_ptr(self.ptr.wrapping_add(#offset).cast()) }
                     }
                 }
             }
-            Self::RawRef(Accessor::Reg(RegAccessor {
-                doc,
-                name,
-                ty,
-                offset,
-            })) => {
-                let offset = (*offset != 0).then(|| unsuffixed(*offset)).map(|o| quote!(.add(#o)));
-                quote! {
-                    #[doc = #doc]
-                    #[inline(always)]
-                    pub const fn #name(&self) -> &#ty {
-                        unsafe { &*core::ptr::from_ref(self).cast::<u8>() #offset .cast() }
-                    }
-                }
-            }
-            Self::Ref(Accessor::Array(ArrayAccessor { doc, name, ty, note, .. })) => {
-                let name_iter = Ident::new(&format!("{name}_iter"), Span::call_site());
-                let note = note.as_ref().map(|note| quote! {
-                    #[doc = ""]
-                    #[doc = #note]
-                });
-                quote! {
-                    #[doc = #doc]
-                    #note
-                    #[inline(always)]
-                    pub const fn #name(&self, n: usize) -> &#ty {
-                        &self.#name[n]
-                    }
-                    #[doc = "Iterator for array of:"]
-                    #[doc = #doc]
-                    #[inline(always)]
-                    pub fn #name_iter(&self) -> impl Iterator<Item=&#ty> {
-                        self.#name.iter()
-                    }
-                }
-            }
-            Self::RawRef(Accessor::Array(ArrayAccessor {
+            Self::Array(ArrayAccessor {
                 doc,
                 name,
                 ty,
@@ -91,52 +34,54 @@ impl ToTokens for AccessType {
                 dim,
                 increment,
                 note,
-            })) => {
+            }) => {
                 let name_iter = Ident::new(&format!("{name}_iter"), Span::call_site());
-                let offset = (*offset != 0).then(|| unsuffixed(*offset)).map(|o| quote!(.add(#o)));
+                let offset = unsuffixed(*offset);
                 let dim = unsuffixed(*dim);
-                let increment = (*increment != 1).then(|| unsuffixed(*increment)).map(|i| quote!(#i *));
-                let note = note.as_ref().map(|note| quote! {
-                    #[doc = ""]
-                    #[doc = #note]
+                let increment = unsuffixed(*increment);
+                let note = note.as_ref().map(|note| {
+                    quote! {
+                        #[doc = ""]
+                        #[doc = #note]
+                    }
                 });
-                let cast = quote! { unsafe { &*core::ptr::from_ref(self).cast::<u8>() #offset .add(#increment n).cast() } };
+                let item = quote! {
+                    unsafe { <#ty>::from_ptr(self.ptr.wrapping_add(#offset + n * #increment).cast()) }
+                };
                 quote! {
                     #[doc = #doc]
                     #note
                     #[inline(always)]
-                    pub const fn #name(&self, n: usize) -> &#ty {
+                    pub const fn #name(self, n: usize) -> #ty {
                         #[allow(clippy::no_effect)]
                         [(); #dim][n];
-                        #cast
+                        #item
                     }
                     #[doc = "Iterator for array of:"]
                     #[doc = #doc]
                     #[inline(always)]
-                    pub fn #name_iter(&self) -> impl Iterator<Item=&#ty> {
-                        (0..#dim).map(move |n| #cast)
+                    pub fn #name_iter(self) -> impl Iterator<Item = #ty> {
+                        (0..#dim).map(move |n| #item)
                     }
                 }
             }
-            Self::RawRef(Accessor::ArrayElem(elem)) | Self::Ref(Accessor::ArrayElem(elem)) => {
-                let ArrayElemAccessor {
-                    doc,
-                    name,
-                    ty,
-                    basename,
-                    i,
-                } = elem;
+            Self::ArrayElem(ArrayElemAccessor {
+                doc,
+                name,
+                ty,
+                basename,
+                i,
+            }) => {
                 let i = unsuffixed(*i as u64);
                 quote! {
                     #[doc = #doc]
                     #[inline(always)]
-                    pub const fn #name(&self) -> &#ty {
+                    pub const fn #name(self) -> #ty {
                         self.#basename(#i)
                     }
                 }
             }
         }
-        .to_tokens(tokens);
     }
 }
 
@@ -145,7 +90,6 @@ pub struct RegAccessor {
     pub doc: String,
     pub name: Ident,
     pub ty: syn::Type,
-    pub offset: u32,
 }
 
 #[derive(Clone, Debug)]

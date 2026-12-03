@@ -61,7 +61,6 @@
 //! - [`critical-section`](https://crates.io/crates/critical-section) v1.x
 //! - [`cortex-m`](https://crates.io/crates/cortex-m) >=v0.7.6
 //! - [`cortex-m-rt`](https://crates.io/crates/cortex-m-rt) >=v0.6.13
-//! - [`vcell`](https://crates.io/crates/vcell) >=v0.1.2
 //!
 //! Furthermore, the "device" feature of `cortex-m-rt` must be enabled when the `rt` feature
 //! is enabled. The `Cargo.toml` of the device crate will look like this:
@@ -71,7 +70,6 @@
 //! critical-section = { version = "1.0", optional = true }
 //! cortex-m = "0.7.6"
 //! cortex-m-rt = { version = "0.6.13", optional = true }
-//! vcell = "0.1.2"
 //!
 //! [features]
 //! rt = ["cortex-m-rt/device"]
@@ -125,7 +123,6 @@
 //! - [`critical-section`](https://crates.io/crates/critical-section) v1.x
 //! - [`msp430`](https://crates.io/crates/msp430) v0.4.x
 //! - [`msp430-rt`](https://crates.io/crates/msp430-rt) v0.4.x
-//! - [`vcell`](https://crates.io/crates/vcell) v0.1.x
 //!
 //! The "device" feature of `msp430-rt` must be enabled when the `rt` feature is
 //! enabled. The `Cargo.toml` of the device crate will look like this:
@@ -135,7 +132,6 @@
 //! critical-section = { version = "1.0", optional = true }
 //! msp430 = "0.4.0"
 //! msp430-rt = { version = "0.4.0", optional = true }
-//! vcell = "0.1.0"
 //!
 //! [features]
 //! rt = ["msp430-rt/device"]
@@ -152,7 +148,6 @@
 //! - [`riscv`](https://crates.io/crates/riscv) v0.12.x (if target is RISC-V)
 //! - [`riscv-peripheral`](https://crates.io/crates/riscv-peripheral) v0.2.x (if target is RISC-V and has standard peripherals)
 //! - [`riscv-rt`](https://crates.io/crates/riscv-rt) v0.13.x (if target is RISC-V)
-//! - [`vcell`](https://crates.io/crates/vcell) v0.1.x
 //!
 //! The `*-rt` dependencies must be optional only enabled when the `rt` feature is enabled.
 //! If target is RISC-V and supports vectored mode, you must include a feature `v-trap` to activate `riscv-rt/v-trap`.
@@ -164,7 +159,6 @@
 //! riscv = "0.12.1"
 //! riscv-peripheral = "0.2.0"
 //! riscv-rt = { version = "0.13.0", optional = true }
-//! vcell = "0.1.0"
 //!
 //! [features]
 //! rt = ["riscv-rt"]

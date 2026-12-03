@@ -280,13 +280,6 @@ pub fn new_syn_u32(len: u32, span: Span) -> syn::Expr {
     })
 }
 
-pub fn zst_type() -> Type {
-    Type::Tuple(syn::TypeTuple {
-        paren_token: syn::token::Paren::default(),
-        elems: Punctuated::new(),
-    })
-}
-
 pub fn name_to_ty(name: Ident) -> Type {
     let mut segments = Punctuated::new();
     segments.push(path_segment(name));

@@ -277,7 +277,10 @@ pub fn render_register_mod(
         let desc = format!("Register `{rname}` reader");
         mod_items.extend(quote! {
             #[doc = #desc]
-            pub type R = crate::R<#regspec_ty>;
+            #[repr(transparent)]
+            pub struct R {
+                bits: #rty,
+            }
         });
     }
 
@@ -285,7 +288,10 @@ pub fn render_register_mod(
         let desc = format!("Register `{rname}` writer");
         mod_items.extend(quote! {
             #[doc = #desc]
-            pub type W = crate::W<#regspec_ty>;
+            #[repr(transparent)]
+            pub struct W {
+                bits: #rty,
+            }
         });
     }
 
@@ -356,7 +362,60 @@ pub fn render_register_mod(
         });
     }
 
-    if can_read && !r_impl_items.is_empty() {
+    // the writer can be safe if:
+    // * there is a single field that covers the entire register
+    // * that field can represent all values
+    // * the write constraints of the register allow full range of values
+    let register_safety = if let Safety::Safe = Safety::get(
+        register
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.first())
+            .and_then(|field| field.write_constraint)
+            .as_ref(),
+        rsize,
+    ) {
+        Safety::Safe
+    } else if let Safety::Safe = Safety::get(register.write_constraint.as_ref(), rsize) {
+        Safety::Safe
+    } else {
+        Safety::Unsafe
+    };
+
+    r_impl_items = quote! {
+        /// Reads raw bits from register.
+        #[inline(always)]
+        pub const fn bits(&self) -> #rty {
+            self.bits
+        }
+        #r_impl_items
+    };
+    let set = (register_safety == Safety::Safe).then(|| {
+        quote! {
+            /// Writes raw bits to the register.
+            #[inline(always)]
+            pub fn set(&mut self, bits: #rty) -> &mut Self {
+                self.bits = bits;
+                self
+            }
+        }
+    });
+    w_impl_items = quote! {
+        /// Writes raw bits to the register.
+        ///
+        /// # Safety
+        ///
+        /// Passing incorrect value can cause undefined behaviour. See reference manual
+        #[inline(always)]
+        pub unsafe fn bits(&mut self, bits: #rty) -> &mut Self {
+            self.bits = bits;
+            self
+        }
+        #set
+        #w_impl_items
+    };
+
+    if can_read {
         mod_items.extend(quote! { impl R { #r_impl_items }});
     }
     if !r_debug_impl.is_empty() {
@@ -388,30 +447,13 @@ pub fn render_register_mod(
         let doc = format!("`read()` method returns [`{mod_ty}::R`](R) reader structure",);
         mod_items.extend(quote! {
             #[doc = #doc]
-            impl crate::Readable for #regspec_ty {}
+            unsafe impl crate::Readable for #regspec_ty {
+                type R = R;
+            }
         });
     }
     if can_write {
-        // the writer can be safe if:
-        // * there is a single field that covers the entire register
-        // * that field can represent all values
-        // * the write constraints of the register allow full range of values
-        let safe_ty = if let Safety::Safe = Safety::get(
-            register
-                .fields
-                .as_ref()
-                .and_then(|fields| fields.first())
-                .and_then(|field| field.write_constraint)
-                .as_ref(),
-            rsize,
-        ) {
-            Safety::Safe
-        } else if let Safety::Safe = Safety::get(register.write_constraint.as_ref(), rsize) {
-            Safety::Safe
-        } else {
-            Safety::Unsafe
-        };
-        let safe_ty = safe_ty.ident(rsize);
+        let safe_ty = register_safety.ident(rsize);
 
         let doc = format!("`write(|w| ..)` method takes [`{mod_ty}::W`](W) writer structure",);
 
@@ -422,7 +464,8 @@ pub fn render_register_mod(
 
         mod_items.extend(quote! {
             #[doc = #doc]
-            impl crate::Writable for #regspec_ty {
+            unsafe impl crate::Writable for #regspec_ty {
+                type W = W;
                 type Safety = crate::#safe_ty;
                 #zero_to_modify_fields_bitmap
                 #one_to_modify_fields_bitmap
@@ -634,9 +677,6 @@ pub fn fields(
     let mut enum_derives = HashSet::new();
     let mut read_enum_derives = HashSet::new();
     let mut write_enum_derives = HashSet::new();
-    let mut reader_derives = HashSet::new();
-    let mut writer_derives = HashSet::new();
-
     // TODO enumeratedValues
     let inline = quote! { #[inline(always)] };
     for &f in fields.iter() {
@@ -951,61 +991,19 @@ pub fn fields(
                 fty.clone()
             };
 
-            // get a brief description for this field
-            // the suffix string from field name is removed in brief description.
-            let field_reader_brief = format!("Field `{name}{brief_suffix}` reader - {description}");
-
-            // name of read proxy type
-            let reader_ty = ident(&name, config, "field_reader", span);
-
-            match rwenum.read_enum() {
-                Some(EV::New(_)) | None => {
-                    // Generate the read proxy structure if necessary.
-
-                    let reader = if width == 1 {
-                        if value_read_ty == "bool" {
-                            quote! { crate::BitReader }
-                        } else {
-                            quote! { crate::BitReader<#value_read_ty> }
-                        }
-                    } else if value_read_ty == "u8" {
-                        quote! { crate::FieldReader }
-                    } else {
-                        quote! { crate::FieldReader<#value_read_ty> }
-                    };
-                    let mut readerdoc = field_reader_brief.clone();
-                    if let Some(action) = f.read_action {
-                        readerdoc.push_str("\n\n<div class=\"warning\">");
-                        readerdoc.push_str(match action {
-                            ReadAction::Clear => "The field is <b>cleared</b> (set to zero) following a read operation.",
-                            ReadAction::Set => "The field is <b>set</b> (set to ones) following a read operation.",
-                            ReadAction::Modify => "The field is <b>modified</b> in some way after a read operation.",
-                            ReadAction::ModifyExternal => "One or more dependent resources other than the current field are immediately affected by a read operation.",
-                        });
-                        readerdoc.push_str("</div>");
-                    }
-                    mod_items.extend(quote! {
-                        #[doc = #readerdoc]
-                        pub type #reader_ty = #reader;
-                    });
+            let reader = if width == 1 {
+                if value_read_ty == "bool" {
+                    quote! { crate::BitReader }
+                } else {
+                    quote! { crate::BitReader<#value_read_ty> }
                 }
-                Some(EV::Derived(_, base)) => {
-                    // if this value is derived from a base, generate `pub use` code for each read proxy
-                    // and value if necessary.
-
-                    // generate pub use field_1 reader as field_2 reader
-                    let base_field = base.field.name.remove_dim();
-                    let base_r = ident(&base_field, config, "field_reader", span);
-                    if !reader_derives.contains(&reader_ty) {
-                        let base_path = base_syn_path(base, &fpath, &base_r, config)?;
-                        mod_items.extend(quote! {
-                            #[doc = #field_reader_brief]
-                            pub use #base_path as #reader_ty;
-                        });
-                        reader_derives.insert(reader_ty.clone());
-                    }
-                }
-            }
+            } else if value_read_ty == "u8" {
+                quote! { crate::FieldReader }
+            } else {
+                quote! { crate::FieldReader<#value_read_ty> }
+            };
+            let reader_new = quote! { <#reader>::new };
+            let reader_path = reader;
 
             // Generate field reader accessors
             let cast = if width == 1 {
@@ -1028,16 +1026,16 @@ pub fn fields(
                     #[doc = ""]
                     #[doc = #note]
                     #inline
-                    pub fn #name_snake_case(&self, n: u8) -> #reader_ty {
+                    pub fn #name_snake_case(&self, n: u8) -> #reader_path {
                         #[allow(clippy::no_effect)]
                         [(); #dim][n as usize];
-                        #reader_ty::new ( #value )
+                        #reader_new ( #value )
                     }
                     #[doc = "Iterator for array of:"]
                     #[doc = #doc]
                     #inline
-                    pub fn #name_snake_case_iter(&self) -> impl Iterator<Item = #reader_ty> + '_ {
-                        (0..#dim).map(move |n| #reader_ty::new ( #value ))
+                    pub fn #name_snake_case_iter(&self) -> impl Iterator<Item = #reader_path> + '_ {
+                        (0..#dim).map(move |n| #reader_new ( #value ))
                     }
                 });
 
@@ -1065,8 +1063,8 @@ pub fn fields(
                     r_impl_items.extend(quote! {
                         #[doc = #doc]
                         #inline
-                        pub fn #name_snake_case_n(&self) -> #reader_ty {
-                            #reader_ty::new ( #value )
+                        pub fn #name_snake_case_n(&self) -> #reader_path {
+                            #reader_new ( #value )
                         }
                     });
                 }
@@ -1089,8 +1087,8 @@ pub fn fields(
                 r_impl_items.extend(quote! {
                     #[doc = #doc]
                     #inline
-                    pub fn #name_snake_case(&self) -> #reader_ty {
-                        #reader_ty::new ( #value )
+                    pub fn #name_snake_case(&self) -> #reader_path {
+                        #reader_new ( #value )
                     }
                 });
             }
@@ -1098,7 +1096,7 @@ pub fn fields(
             // generate the enumeration functions prepared before.
             if !enum_items.is_empty() {
                 mod_items.extend(quote! {
-                    impl #reader_ty {
+                    impl #reader_path {
                         #enum_items
                     }
                 });
@@ -1110,6 +1108,7 @@ pub fn fields(
         if can_write {
             let mut proxy_items = TokenStream::new();
             let mut safety = Safety::get(f.write_constraint.as_ref(), width);
+            let proxy_ret = quote! { &'a mut REG::W };
 
             // if we writes to enumeratedValues, generate its structure if it differs from read structure.
             let value_write_ty = if let Some(ev) = rwenum.write_enum() {
@@ -1186,13 +1185,21 @@ pub fn fields(
                             proxy_items.extend(quote! {
                                 #[doc = #doc]
                                 #inline
-                                pub fn #sc(self) -> &'a mut crate::W<REG> {
+                                pub fn #sc(self) -> #proxy_ret {
                                     self.variant(#value_write_ty::#pc)
                                 }
                             });
                         }
                     }
-                    EV::Derived(_, base) => {
+                    EV::Derived(evs, base) => {
+                        // No writer alias, so safety follows the base variants.
+                        let variants = Variant::from_enumerated_values(evs, config)?;
+                        let map = enums_to_map(evs);
+                        let has_default =
+                            evs.default_value().and_then(|_| minimal_hole(&map, width));
+                        if variants.len() == 1 << width || has_default.is_some() {
+                            safety = Safety::Safe;
+                        }
                         let base_ident = if config.field_names_for_enums {
                             ident(&base.field().name.remove_dim(), config, fmt, span)
                         } else {
@@ -1216,71 +1223,49 @@ pub fn fields(
 
             let mwv = f.modified_write_values.or(rmwv).unwrap_or_default();
 
-            // gets a brief of write proxy
-            let field_writer_brief = format!("Field `{name}{brief_suffix}` writer - {description}");
-
-            // name of write proxy type
-            let writer_ty = ident(&name, config, "field_writer", span);
-
-            // Generate writer structure by type alias to generic write proxy structure.
-            match rwenum.write_enum() {
-                Some(EV::New(_)) | None => {
-                    let proxy = if width == 1 {
-                        use ModifiedWriteValues::*;
-                        let wproxy = Ident::new(
-                            match mwv {
-                                Modify | Set | Clear => "BitWriter",
-                                OneToSet => "BitWriter1S",
-                                ZeroToClear => "BitWriter0C",
-                                OneToClear => "BitWriter1C",
-                                ZeroToSet => "BitWriter0S",
-                                OneToToggle => "BitWriter1T",
-                                ZeroToToggle => "BitWriter0T",
-                            },
-                            span,
-                        );
-                        if value_write_ty == "bool" {
-                            quote! { crate::#wproxy<'a, REG> }
-                        } else {
-                            quote! { crate::#wproxy<'a, REG, #value_write_ty> }
-                        }
+            let proxy_ty = |lt: TokenStream, reg: TokenStream| {
+                if width == 1 {
+                    let wproxy = Ident::new(
+                        match mwv {
+                            ModifiedWriteValues::Modify
+                            | ModifiedWriteValues::Set
+                            | ModifiedWriteValues::Clear => "BitWriter",
+                            ModifiedWriteValues::OneToSet => "BitWriter1S",
+                            ModifiedWriteValues::ZeroToClear => "BitWriter0C",
+                            ModifiedWriteValues::OneToClear => "BitWriter1C",
+                            ModifiedWriteValues::ZeroToSet => "BitWriter0S",
+                            ModifiedWriteValues::OneToToggle => "BitWriter1T",
+                            ModifiedWriteValues::ZeroToToggle => "BitWriter0T",
+                        },
+                        span,
+                    );
+                    if value_write_ty == "bool" {
+                        quote! { crate::#wproxy<#lt, #reg> }
                     } else {
-                        let wproxy = Ident::new("FieldWriter", span);
-                        let uwidth = &unsuffixed(width);
-                        if value_write_ty == "u8" && safety != Safety::Safe {
-                            quote! { crate::#wproxy<'a, REG, #uwidth> }
-                        } else if safety != Safety::Safe {
-                            quote! { crate::#wproxy<'a, REG, #uwidth, #value_write_ty> }
-                        } else {
-                            let safe_ty = safety.ident(width);
-                            quote! { crate::#wproxy<'a, REG, #uwidth, #value_write_ty, crate::#safe_ty> }
-                        }
-                    };
-                    mod_items.extend(quote! {
-                        #[doc = #field_writer_brief]
-                        pub type #writer_ty<'a, REG> = #proxy;
-                    });
-                }
-                Some(EV::Derived(_, base)) => {
-                    // generate pub use field_1 writer as field_2 writer
-                    let base_field = base.field.name.remove_dim();
-                    let base_w = ident(&base_field, config, "field_writer", span);
-                    if !writer_derives.contains(&writer_ty) {
-                        let base_path = base_syn_path(base, &fpath, &base_w, config)?;
-                        mod_items.extend(quote! {
-                            #[doc = #field_writer_brief]
-                            pub use #base_path as #writer_ty;
-                        });
-                        writer_derives.insert(writer_ty.clone());
+                        quote! { crate::#wproxy<#lt, #reg, #value_write_ty> }
+                    }
+                } else {
+                    let wproxy = Ident::new("FieldWriter", span);
+                    let uwidth = &unsuffixed(width);
+                    if value_write_ty == "u8" && safety != Safety::Safe {
+                        quote! { crate::#wproxy<#lt, #reg, #uwidth> }
+                    } else if safety != Safety::Safe {
+                        quote! { crate::#wproxy<#lt, #reg, #uwidth, #value_write_ty> }
+                    } else {
+                        let safe_ty = safety.ident(width);
+                        quote! { crate::#wproxy<#lt, #reg, #uwidth, #value_write_ty, crate::#safe_ty> }
                     }
                 }
-            }
+            };
+            let writer_path = proxy_ty(quote!('_), quote!(#regspec_ty));
+            let writer_new = quote! { <#writer_path>::new };
+            let writer_generic = proxy_ty(quote!('a), quote!(REG));
 
             // generate proxy items from collected information
             if !proxy_items.is_empty() {
                 mod_items.extend(if width == 1 {
                     quote! {
-                        impl<'a, REG> #writer_ty<'a, REG>
+                        impl<'a, REG> #writer_generic
                         where
                             REG: crate::Writable + crate::RegisterSpec,
                         {
@@ -1289,7 +1274,7 @@ pub fn fields(
                     }
                 } else {
                     quote! {
-                        impl<'a, REG> #writer_ty<'a, REG>
+                        impl<'a, REG> #writer_generic
                         where
                             REG: crate::Writable + crate::RegisterSpec,
                             REG::Ux: From<#fty>
@@ -1313,10 +1298,10 @@ pub fn fields(
                     #[doc = ""]
                     #[doc = #note]
                     #inline
-                    pub fn #name_snake_case(&mut self, n: u8) -> #writer_ty<'_, #regspec_ty> {
+                    pub fn #name_snake_case(&mut self, n: u8) -> #writer_path {
                         #[allow(clippy::no_effect)]
                         [(); #dim][n as usize];
-                        #writer_ty::new(self, #offset_calc)
+                        #writer_new(self, #offset_calc)
                     }
                 });
 
@@ -1333,8 +1318,8 @@ pub fn fields(
                     w_impl_items.extend(quote! {
                         #[doc = #doc]
                         #inline
-                        pub fn #name_snake_case_n(&mut self) -> #writer_ty<'_, #regspec_ty> {
-                            #writer_ty::new(self, #sub_offset)
+                        pub fn #name_snake_case_n(&mut self) -> #writer_path {
+                            #writer_new(self, #sub_offset)
                         }
                     });
                 }
@@ -1344,8 +1329,8 @@ pub fn fields(
                 w_impl_items.extend(quote! {
                     #[doc = #doc]
                     #inline
-                    pub fn #name_snake_case(&mut self) -> #writer_ty<'_, #regspec_ty> {
-                        #writer_ty::new(self, #offset)
+                    pub fn #name_snake_case(&mut self) -> #writer_path {
+                        #writer_new(self, #offset)
                     }
                 });
             }
