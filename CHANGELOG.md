@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `Access` type (`ReadOnly`, `WriteOnly` or `ReadWrite`) selects the `Reg`
   methods. Registers without a reset value reset to 0
 - Add `Reg::toggle`, which sets bits and clears them again with one read
+- Remove `Debug` for registers, and the `--impl-debug` and `--impl-debug-feature`
+  flags. Register blocks always derive `Debug`
 
 ## [v0.37.1] - 2025-10-17
 

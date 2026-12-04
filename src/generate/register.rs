@@ -4,7 +4,7 @@ use crate::svd::{
     WriteConstraintRange,
 };
 use log::warn;
-use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -296,15 +296,9 @@ pub fn render_register_mod(
     }
 
     let mut r_impl_items = TokenStream::new();
-    let mut r_debug_impl = TokenStream::new();
     let mut w_impl_items = TokenStream::new();
     let mut zero_to_modify_fields_bitmap = 0;
     let mut one_to_modify_fields_bitmap = 0;
-
-    let debug_feature = config
-        .impl_debug_feature
-        .as_ref()
-        .map(|feature| quote!(#[cfg(feature=#feature)]));
 
     if let Some(cur_fields) = register.fields.as_ref() {
         // filter out all reserved fields, as we should not generate code for
@@ -315,15 +309,6 @@ pub fn render_register_mod(
             .collect();
 
         if !cur_fields.is_empty() {
-            if config.impl_debug {
-                r_debug_impl.extend(render_register_mod_debug(
-                    register,
-                    &access,
-                    &cur_fields,
-                    config,
-                ))
-            }
-
             (
                 r_impl_items,
                 w_impl_items,
@@ -341,25 +326,6 @@ pub fn render_register_mod(
                 config,
             )?;
         }
-    } else if !access.can_read() || register.read_action.is_some() {
-        r_debug_impl.extend(quote! {
-            #debug_feature
-            impl core::fmt::Debug for crate::generic::Reg<#regspec_ty> {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    write!(f, "(not readable)")
-                }
-            }
-        });
-    } else {
-        // no register fields are defined so implement Debug to get entire register value
-        r_debug_impl.extend(quote! {
-            #debug_feature
-            impl core::fmt::Debug for R {
-                fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-                    write!(f, "{}", self.bits())
-                }
-            }
-        });
     }
 
     // the writer can be safe if:
@@ -418,9 +384,6 @@ pub fn render_register_mod(
     if can_read {
         mod_items.extend(quote! { impl R { #r_impl_items }});
     }
-    if !r_debug_impl.is_empty() {
-        mod_items.extend(quote! { #r_debug_impl });
-    }
 
     if can_write {
         mod_items.extend(quote! {
@@ -466,82 +429,6 @@ pub fn render_register_mod(
         }
     });
     Ok(mod_items)
-}
-
-fn render_register_mod_debug(
-    register: &Register,
-    access: &Access,
-    cur_fields: &[&Field],
-    config: &Config,
-) -> Result<TokenStream> {
-    let name = util::name_of(register, config.ignore_groups);
-    let span = Span::call_site();
-    let regspec_ty = regspec(&name, config, span);
-    let mut r_debug_impl = TokenStream::new();
-    let debug_feature = config
-        .impl_debug_feature
-        .as_ref()
-        .map(|feature| quote!(#[cfg(feature=#feature)]));
-
-    // implement Debug for register readable fields that have no read side effects
-    if access.can_read() && register.read_action.is_none() {
-        r_debug_impl.extend(quote! {
-            #debug_feature
-            impl core::fmt::Debug for R
-        });
-        let mut fmt_outer_impl = TokenStream::new();
-        fmt_outer_impl.extend(quote! {
-            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result
-        });
-        let mut fmt_inner_impl = TokenStream::new();
-        fmt_inner_impl.extend(quote! {
-                f.debug_struct(#name)
-        });
-        for &f in cur_fields.iter() {
-            let field_access = match &f.access {
-                Some(a) => a,
-                None => access,
-            };
-            log::debug!("register={} field={}", name, f.name);
-            if field_access.can_read() && f.read_action.is_none() {
-                if let Field::Array(_, de) = &f {
-                    for suffix in de.indexes() {
-                        let f_name_n = field_accessor(&f.name.expand_dim(&suffix), config, span);
-                        let f_name_n_s = format!("{f_name_n}");
-                        fmt_inner_impl.extend(quote! {
-                            .field(#f_name_n_s, &self.#f_name_n())
-                        });
-                    }
-                } else {
-                    let f_name = f.name.remove_dim();
-                    let f_name = field_accessor(&f_name, config, span);
-                    let f_name_s = format!("{f_name}");
-                    fmt_inner_impl.extend(quote! {
-                        .field(#f_name_s, &self.#f_name())
-                    });
-                }
-            }
-        }
-        fmt_inner_impl.extend(quote! {
-                    .finish()
-        });
-        let fmt_inner_group = Group::new(Delimiter::Brace, fmt_inner_impl);
-        fmt_outer_impl.extend(quote! { #fmt_inner_group });
-        let fmt_outer_group = Group::new(Delimiter::Brace, fmt_outer_impl);
-        r_debug_impl.extend(quote! { #fmt_outer_group });
-    } else if !access.can_read() || register.read_action.is_some() {
-        r_debug_impl.extend(quote! {
-            #debug_feature
-            impl core::fmt::Debug for crate::generic::Reg<#regspec_ty> {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    write!(f, "(not readable)")
-                }
-            }
-        });
-    } else {
-        warn!("not implementing debug for {name}");
-    }
-    Ok(r_debug_impl)
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -804,11 +804,3 @@ where
     }
 }
 
-impl<REG: RegisterSpec<Access: Read>> core::fmt::Debug for crate::generic::Reg<REG>
-where
-    REG::R: core::fmt::Debug,
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Debug::fmt(&self.read(), f)
-    }
-}

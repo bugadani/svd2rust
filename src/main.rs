@@ -208,21 +208,6 @@ Allowed cases are `unchanged` (''), `pascal` ('p'), `constant` ('c') and `snake`
                 .help("Use array increment for cluster size"),
         )
         .arg(
-            Arg::new("impl_debug")
-                .long("impl-debug")
-                .alias("impl_debug")
-                .action(ArgAction::SetTrue)
-                .help("implement Debug for readable blocks and registers"),
-        )
-        .arg(
-            Arg::new("impl_debug_feature")
-                .long("impl-debug-feature")
-                .alias("impl_debug_feature")
-                .help("Add feature gating for block and register debug implementation")
-                .action(ArgAction::Set)
-                .value_name("FEATURE"),
-        )
-        .arg(
             Arg::new("impl_defmt")
                 .long("impl-defmt")
                 .alias("impl_defmt")

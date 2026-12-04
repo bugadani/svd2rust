@@ -85,7 +85,7 @@ jobs:
           - { vendor: STMicro, options: "-- --atomics" }
           - {
               vendor: STMicro,
-              options: "-- --strict -f enum_value::p: --max-cluster-size --atomics --atomics-feature atomics --impl-debug --impl-defmt defmt",
+              options: "-- --strict -f enum_value::p: --max-cluster-size --atomics --atomics-feature atomics --impl-defmt defmt",
             }
           - { vendor: Toshiba }
           - { vendor: Toshiba, options: "-- --strict --atomics" }

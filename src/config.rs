@@ -28,8 +28,6 @@ pub struct Config {
     pub feature_group: bool,
     pub feature_peripheral: bool,
     pub max_cluster_size: bool,
-    pub impl_debug: bool,
-    pub impl_debug_feature: Option<String>,
     pub impl_defmt: Option<String>,
     pub output_dir: Option<PathBuf>,
     pub input: Option<PathBuf>,

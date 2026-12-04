@@ -294,14 +294,6 @@ fn register_or_cluster_block(
         Ident::new("RegisterBlock", span)
     };
 
-    let derive_debug = config.impl_debug.then(|| {
-        if let Some(feature_name) = &config.impl_debug_feature {
-            quote!(#[cfg_attr(feature = #feature_name, derive(Debug))])
-        } else {
-            quote!(#[derive(Debug)])
-        }
-    });
-
     for rbf in &ercs_expanded {
         for a in &rbf.accessors {
             accessors.extend(a.tokens(rbf.offset));
@@ -310,8 +302,7 @@ fn register_or_cluster_block(
 
     Ok(quote! {
         #[repr(transparent)]
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        #derive_debug
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[doc = #doc]
         #doc_alias
         pub struct #block_ty {
