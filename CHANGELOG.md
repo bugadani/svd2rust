@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Add `Reg::toggle`, which sets bits and clears them again with one read
 - Remove `Debug` for registers, and the `--impl-debug` and `--impl-debug-feature`
   flags. Register blocks always derive `Debug`
+- Shorten generated docs: a register spec's doc is the register name, and the
+  register alias lists the access, the reset value and links to `R` and `W`
 
 ## [v0.37.1] - 2025-10-17
 

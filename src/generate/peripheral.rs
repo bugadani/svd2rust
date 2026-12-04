@@ -312,11 +312,7 @@ fn register_or_cluster_block(
         unsafe impl Send for #block_ty {}
 
         impl #block_ty {
-            /// Creates a register block accessor for the given address.
-            ///
-            /// # Safety
-            ///
-            /// `ptr` must point to a register block of this type.
+            #[doc = "Creates a register block accessor for the given address.\n\n# Safety\n\n`ptr` must point to a register block of this type."]
             #[inline(always)]
             pub const unsafe fn from_ptr(ptr: *mut ()) -> Self {
                 Self { ptr: ptr.cast() }

@@ -7,7 +7,6 @@ use log::warn;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use std::collections::HashSet;
-use std::fmt::Write;
 use std::{borrow::Cow, collections::BTreeMap};
 use svd_parser::expand::{
     derive_enumerated_values, derive_field, BlockPath, EnumPath, FieldPath, Index, RegisterPath,
@@ -97,34 +96,12 @@ pub fn render(
     } else {
         let regspec_ty = regspec(&name, config, span);
         let access = util::access_of(&register.properties, register.fields.as_deref());
-        let accs = if access.can_read() && access.can_write() {
-            "rw"
-        } else if access.can_write() {
-            "w"
-        } else if access.can_read() {
-            "r"
-        } else {
+        if !access.can_read() && !access.can_write() {
             return Err(anyhow!("Incorrect access of register {}", register.name));
-        };
+        }
 
         let rpath = path.new_register(&register.name);
-        let mut alias_doc = format!(
-            "{name} ({accs}) register accessor: {description}{}{}",
-            api_docs(
-                access.can_read(),
-                access.can_write(),
-                register.properties.reset_value.is_some(),
-                &mod_ty,
-                false,
-                register,
-                &rpath,
-                config,
-            )?,
-            read_action_docs(access.can_read(), register.read_action),
-        );
-        alias_doc +=
-            format!("\n\nFor information about available fields see [`mod@{mod_ty}`] module")
-                .as_str();
+        let alias_doc = alias_docs(&description, access, register, &mod_ty, &rpath, config);
         let mut out = TokenStream::new();
         out.extend(quote! {
             #[doc = #alias_doc]
@@ -161,56 +138,30 @@ fn read_action_docs(can_read: bool, read_action: Option<ReadAction>) -> String {
     doc
 }
 
-#[allow(clippy::too_many_arguments)]
-fn api_docs(
-    can_read: bool,
-    can_write: bool,
-    can_reset: bool,
-    module: &Ident,
-    inmodule: bool,
+fn alias_docs(
+    description: &str,
+    access: Access,
     register: &Register,
+    module: &Ident,
     rpath: &RegisterPath,
     config: &Config,
-) -> Result<String, std::fmt::Error> {
-    fn method(s: &str) -> String {
-        format!("[`{s}`](crate::Reg::{s})")
-    }
+) -> String {
+    let (access, fields) = match (access.can_read(), access.can_write()) {
+        (true, true) => (
+            "Read-write",
+            format!("[`R`]({module}::R), [`W`]({module}::W)"),
+        ),
+        (true, false) => ("Read-only", format!("[`R`]({module}::R)")),
+        _ => ("Write-only", format!("[`W`]({module}::W)")),
+    };
+    let reset = register
+        .properties
+        .reset_value
+        .map(|rv| format!(", reset value `{}`", util::hex(rv)))
+        .unwrap_or_default();
 
-    let mut doc = String::from("\n\n");
-
-    if can_read {
-        write!(
-            doc,
-            "You can {} this register and get [`{module}::R`]{}. ",
-            method("read"),
-            if inmodule { "(R)" } else { "" },
-        )?;
-    }
-
-    if can_write {
-        let mut methods = Vec::new();
-        if can_reset {
-            methods.push("reset");
-            methods.push("write");
-        }
-        methods.push("write_with_zero");
-        write!(
-            doc,
-            "You can {} this register using [`{module}::W`]{}. ",
-            methods
-                .iter()
-                .map(|m| method(m))
-                .collect::<Vec<_>>()
-                .join(", "),
-            if inmodule { "(W)" } else { "" },
-        )?;
-    }
-
-    if can_read && can_write {
-        write!(doc, "You can also {} this register. ", method("modify"))?;
-    }
-
-    doc.push_str("See [API](https://docs.rs/svd2rust/#read--modify--write-api).");
+    let mut doc = format!("{description}\n\n{access}{reset}. Fields: {fields}.");
+    doc.push_str(&read_action_docs(true, register.read_action));
 
     if let Some(url) = config.settings.html_url.as_ref() {
         let first_idx = if let Register::Array(_, dim) = &register {
@@ -234,7 +185,7 @@ fn api_docs(
         }
     }
 
-    Ok(doc)
+    doc.trim_start().to_string()
 }
 
 pub fn render_register_mod(
@@ -249,7 +200,6 @@ pub fn render_register_mod(
     let rname = &register.name;
     let span = Span::call_site();
     let regspec_ty = regspec(&name, config, span);
-    let mod_ty = ident(&name, config, "register_mod", span);
     let rsize = properties
         .size
         .ok_or_else(|| anyhow!("Register {rname} has no `size` field"))?;
@@ -261,17 +211,11 @@ pub fn render_register_mod(
         rsize.next_power_of_two()
     };
     let rty = rsize.to_ty()?;
-    let description = util::respace(register.description.as_deref().unwrap_or_else(|| {
-        warn!("Missing description for register {rname}");
-        ""
-    }));
-    let description = util::escape_special_chars(&description);
 
     let mut mod_items = TokenStream::new();
 
     let can_read = access.can_read();
     let can_write = access.can_write();
-    let can_reset = properties.reset_value.is_some();
 
     if can_read {
         let desc = format!("Register `{rname}` reader");
@@ -367,11 +311,7 @@ pub fn render_register_mod(
         }
     });
     w_impl_items = quote! {
-        /// Writes raw bits to the register.
-        ///
-        /// # Safety
-        ///
-        /// Passing incorrect value can cause undefined behaviour. See reference manual
+        #[doc = "Writes raw bits to the register.\n\n# Safety\n\nPassing incorrect value can cause undefined behaviour. See reference manual"]
         #[inline(always)]
         pub unsafe fn bits(&mut self, bits: #rty) -> &mut Self {
             self.bits = bits;
@@ -391,11 +331,7 @@ pub fn render_register_mod(
         });
     }
 
-    let doc = format!(
-        "{description}{}{}",
-        api_docs(can_read, can_write, can_reset, &mod_ty, true, register, rpath, config)?,
-        read_action_docs(access.can_read(), register.read_action),
-    );
+    let doc = format!("`{rname}` register");
 
     let access_ty = match (can_read, can_write) {
         (true, true) => quote!(ReadWrite),
