@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   flags. Register blocks always derive `Debug`
 - Shorten generated docs: a register spec's doc is the register name, and the
   register alias lists the access, the reset value and links to `R` and `W`
+- `_iter` methods return `ArrayIter` or `FieldArrayIter` instead of
+  `impl Iterator`
+- Remove the per-element accessors of field, register and cluster arrays
+  (`ch0_int_ena()`, ...). Use the indexed accessor (`ch_int_ena(0)`) instead
 
 ## [v0.37.1] - 2025-10-17
 

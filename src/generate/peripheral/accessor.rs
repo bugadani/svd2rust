@@ -7,7 +7,6 @@ use crate::util::unsuffixed;
 pub enum Accessor {
     Reg(RegAccessor),
     Array(ArrayAccessor),
-    ArrayElem(ArrayElemAccessor),
 }
 
 impl Accessor {
@@ -45,9 +44,6 @@ impl Accessor {
                         #[doc = #note]
                     }
                 });
-                let item = quote! {
-                    unsafe { <#ty>::from_ptr(self.ptr.wrapping_add(#offset + n * #increment).cast()) }
-                };
                 quote! {
                     #[doc = #doc]
                     #note
@@ -55,29 +51,13 @@ impl Accessor {
                     pub const fn #name(self, n: usize) -> #ty {
                         #[allow(clippy::no_effect)]
                         [(); #dim][n];
-                        #item
+                        unsafe { <#ty>::from_ptr(self.ptr.wrapping_add(#offset + n * #increment).cast()) }
                     }
                     #[doc = "Iterator for array of:"]
                     #[doc = #doc]
                     #[inline(always)]
-                    pub fn #name_iter(self) -> impl Iterator<Item = #ty> {
-                        (0..#dim).map(move |n| #item)
-                    }
-                }
-            }
-            Self::ArrayElem(ArrayElemAccessor {
-                doc,
-                name,
-                ty,
-                basename,
-                i,
-            }) => {
-                let i = unsuffixed(*i as u64);
-                quote! {
-                    #[doc = #doc]
-                    #[inline(always)]
-                    pub const fn #name(self) -> #ty {
-                        self.#basename(#i)
+                    pub fn #name_iter(self) -> crate::ArrayIter<#ty> {
+                        unsafe { crate::ArrayIter::new(self.ptr.wrapping_add(#offset), #increment, #dim) }
                     }
                 }
             }
@@ -101,13 +81,4 @@ pub struct ArrayAccessor {
     pub dim: u32,
     pub increment: u32,
     pub note: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ArrayElemAccessor {
-    pub doc: String,
-    pub name: Ident,
-    pub ty: syn::Type,
-    pub basename: Ident,
-    pub i: usize,
 }

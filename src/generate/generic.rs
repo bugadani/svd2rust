@@ -41,6 +41,7 @@ pub trait RawReg:
     + core::ops::BitAndAssign
     + core::ops::Not<Output = Self>
     + core::ops::Shl<u8, Output = Self>
+    + core::ops::Shr<u8, Output = Self>
 {
     /// Mask for bits of width `WI`
     fn mask<const WI: u8>() -> Self;
@@ -802,5 +803,212 @@ where
             f(w, false)
         });
     }
+}
+
+/// A register or register block accessor, which is a pointer.
+///
+/// # Safety
+///
+/// `from_ptr` must only store the pointer.
+pub unsafe trait FromPtr: Copy {
+    /// Creates an accessor for the given address.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must point to a register or register block of this type.
+    unsafe fn from_ptr(ptr: *mut u8) -> Self;
+}
+
+unsafe impl<REG: RegisterSpec> FromPtr for Reg<REG> {
+    #[inline(always)]
+    unsafe fn from_ptr(ptr: *mut u8) -> Self {
+        Self {
+            ptr,
+            _marker: marker::PhantomData,
+        }
+    }
+}
+
+/// Iterator over the elements of a register or cluster array.
+pub struct ArrayIter<T> {
+    ptr: *mut u8,
+    stride: usize,
+    next: usize,
+    len: usize,
+    _item: marker::PhantomData<T>,
+}
+
+impl<T: FromPtr> ArrayIter<T> {
+    /// # Safety
+    ///
+    /// `ptr` must point to an array of `len` elements of type `T`, `stride` bytes apart.
+    #[inline(always)]
+    pub(crate) unsafe fn new(ptr: *mut u8, stride: usize, len: usize) -> Self {
+        Self {
+            ptr,
+            stride,
+            next: 0,
+            len,
+            _item: marker::PhantomData,
+        }
+    }
+}
+
+impl<T: FromPtr> Iterator for ArrayIter<T> {
+    type Item = T;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<T> {
+        if self.next < self.len {
+            let ptr = self.ptr.wrapping_add(self.next * self.stride);
+            self.next += 1;
+            Some(unsafe { T::from_ptr(ptr) })
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn nth(&mut self, n: usize) -> Option<T> {
+        self.next = self.next.saturating_add(n).min(self.len);
+        self.next()
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len - self.next;
+        (len, Some(len))
+    }
+}
+
+impl<T: FromPtr> ExactSizeIterator for ArrayIter<T> {}
+
+/// Field reader: [`FieldReader`] or [`BitReader`].
+pub trait FieldRead {
+    /// Raw value of the field (`bool`, `u8`, `u16`, ...).
+    type Raw;
+    /// Creates a reader from the raw value of the field.
+    fn from_raw(raw: Self::Raw) -> Self;
+}
+
+impl<FI: FieldSpec> FieldRead for FieldReader<FI> {
+    type Raw = FI::Ux;
+    #[inline(always)]
+    fn from_raw(raw: FI::Ux) -> Self {
+        Self::new(raw)
+    }
+}
+
+impl<FI> FieldRead for BitReader<FI> {
+    type Raw = bool;
+    #[inline(always)]
+    fn from_raw(raw: bool) -> Self {
+        Self::new(raw)
+    }
+}
+
+/// Converts the bits of a field, already shifted and masked, to the raw value of the field.
+pub trait CastBits<T> {
+    /// Converts the value. Bits that do not fit into `T` are dropped.
+    fn cast_bits(self) -> T;
+}
+
+macro_rules! cast_bits {
+    ($($U:ty),*) => {
+        $(
+            impl CastBits<bool> for $U {
+                #[inline(always)]
+                fn cast_bits(self) -> bool {
+                    self != 0
+                }
+            }
+            cast_bits!(@to $U: u8, u16, u32, u64);
+        )*
+    };
+    (@to $U:ty: $($T:ty),*) => {
+        $(
+            impl CastBits<$T> for $U {
+                #[inline(always)]
+                fn cast_bits(self) -> $T {
+                    self as $T
+                }
+            }
+        )*
+    };
+}
+
+cast_bits!(u8, u16, u32, u64);
+
+/// Iterator over the elements of a field array.
+pub struct FieldArrayIter<U, T> {
+    bits: U,
+    mask: U,
+    offset: u8,
+    stride: u8,
+    next: u8,
+    len: u8,
+    _item: marker::PhantomData<T>,
+}
+
+impl<U, T> FieldArrayIter<U, T>
+where
+    U: RawReg + CastBits<T::Raw>,
+    T: FieldRead,
+{
+    #[inline(always)]
+    pub(crate) fn new(bits: U, offset: u8, stride: u8, mask: U, len: u8) -> Self {
+        Self {
+            bits,
+            mask,
+            offset,
+            stride,
+            next: 0,
+            len,
+            _item: marker::PhantomData,
+        }
+    }
+}
+
+impl<U, T> Iterator for FieldArrayIter<U, T>
+where
+    U: RawReg + CastBits<T::Raw>,
+    T: FieldRead,
+{
+    type Item = T;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<T> {
+        if self.next < self.len {
+            let shift = self.offset + self.next * self.stride;
+            self.next += 1;
+            Some(T::from_raw(((self.bits >> shift) & self.mask).cast_bits()))
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn nth(&mut self, n: usize) -> Option<T> {
+        let remaining = usize::from(self.len - self.next);
+        self.next = if n < remaining {
+            self.next + n as u8
+        } else {
+            self.len
+        };
+        self.next()
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = usize::from(self.len - self.next);
+        (len, Some(len))
+    }
+}
+
+impl<U, T> ExactSizeIterator for FieldArrayIter<U, T>
+where
+    U: RawReg + CastBits<T::Raw>,
+    T: FieldRead,
+{
 }
 

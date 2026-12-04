@@ -261,6 +261,7 @@ pub fn render_register_mod(
             ) = fields(
                 cur_fields,
                 &regspec_ty,
+                &rty,
                 register.modified_write_values,
                 access,
                 properties,
@@ -457,6 +458,7 @@ impl<'a> RWEnum<'a> {
 pub fn fields(
     mut fields: Vec<&Field>,
     regspec_ty: &Ident,
+    rty: &Ident,
     rmwv: Option<ModifiedWriteValues>,
     access: Access,
     properties: &RegisterProperties,
@@ -822,6 +824,8 @@ pub fn fields(
                 let offset_calc = calculate_offset(increment, offset, true);
                 let value = quote! { ((self.bits >> #offset_calc) & #hexmask) #cast };
                 let dim = unsuffixed(de.dim);
+                let first_offset = unsuffixed(offset);
+                let stride = unsuffixed(increment);
                 let name_snake_case_iter = Ident::new(&format!("{name_snake_case}_iter"), span);
                 r_impl_items.extend(quote! {
                     #[doc = #doc]
@@ -836,40 +840,10 @@ pub fn fields(
                     #[doc = "Iterator for array of:"]
                     #[doc = #doc]
                     #inline
-                    pub fn #name_snake_case_iter(&self) -> impl Iterator<Item = #reader_path> + '_ {
-                        (0..#dim).map(move |n| #reader_new ( #value ))
+                    pub fn #name_snake_case_iter(&self) -> crate::FieldArrayIter<#rty, #reader_path> {
+                        crate::FieldArrayIter::new(self.bits, #first_offset, #stride, #hexmask, #dim)
                     }
                 });
-
-                for fi in svd::field::expand(f, de) {
-                    let sub_offset = fi.bit_offset() as u64;
-                    let value = if sub_offset != 0 {
-                        let sub_offset = &unsuffixed(sub_offset);
-                        quote! { (self.bits >> #sub_offset) }
-                    } else {
-                        quote! { self.bits }
-                    };
-                    let value = if use_mask && use_cast {
-                        quote! { (#value & #hexmask) #cast }
-                    } else if use_mask {
-                        quote! { #value & #hexmask }
-                    } else {
-                        value
-                    };
-                    let name_snake_case_n = field_accessor(&fi.name, config, span);
-                    let doc = description_with_bits(
-                        fi.description.as_deref().unwrap_or(&fi.name),
-                        sub_offset,
-                        width,
-                    );
-                    r_impl_items.extend(quote! {
-                        #[doc = #doc]
-                        #inline
-                        pub fn #name_snake_case_n(&self) -> #reader_path {
-                            #reader_new ( #value )
-                        }
-                    });
-                }
             } else {
                 let value = if offset != 0 {
                     let offset = &unsuffixed(offset);
@@ -1106,25 +1080,6 @@ pub fn fields(
                         #writer_new(self, #offset_calc)
                     }
                 });
-
-                for fi in svd::field::expand(f, de) {
-                    let sub_offset = fi.bit_offset() as u64;
-                    let name_snake_case_n = field_accessor(&fi.name, config, span);
-                    let doc = description_with_bits(
-                        fi.description.as_deref().unwrap_or(&fi.name),
-                        sub_offset,
-                        width,
-                    );
-                    let sub_offset = unsuffixed(sub_offset);
-
-                    w_impl_items.extend(quote! {
-                        #[doc = #doc]
-                        #inline
-                        pub fn #name_snake_case_n(&mut self) -> #writer_path {
-                            #writer_new(self, #sub_offset)
-                        }
-                    });
-                }
             } else {
                 let doc = description_with_bits(description_raw, offset, width);
                 let offset = unsuffixed(offset);

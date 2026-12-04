@@ -300,6 +300,17 @@ fn register_or_cluster_block(
         }
     }
 
+    let from_ptr_impl = name.is_some().then(|| {
+        quote! {
+            unsafe impl crate::FromPtr for #block_ty {
+                #[inline(always)]
+                unsafe fn from_ptr(ptr: *mut u8) -> Self {
+                    Self { ptr }
+                }
+            }
+        }
+    });
+
     Ok(quote! {
         #[repr(transparent)]
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -310,6 +321,8 @@ fn register_or_cluster_block(
         }
 
         unsafe impl Send for #block_ty {}
+
+        #from_ptr_impl
 
         impl #block_ty {
             #[doc = "Creates a register block accessor for the given address.\n\n# Safety\n\n`ptr` must point to a register block of this type."]
@@ -674,7 +687,6 @@ fn expand_cluster(
             })
         }
         Cluster::Array(info, array_info) => {
-            let ends_with_index = info.name.ends_with("[%s]") || info.name.ends_with("%s");
             let increment_bits = array_info.dim_increment * BITS_PER_BYTE;
             if cluster_size > increment_bits {
                 let cname = &cluster.name;
@@ -686,12 +698,6 @@ fn expand_cluster(
                 cluster_size
             };
             let sequential_addresses = (array_info.dim == 1) || (cluster_size == increment_bits);
-
-            // if dimIndex exists, test if it is a sequence of numbers from 0 to dim
-            let sequential_indexes_from0 = array_info
-                .indexes_as_range()
-                .filter(|r| *r.start() == 0)
-                .is_some();
 
             let convert_list = match config.keep_list {
                 true => info.name.contains("[%s]"),
@@ -716,37 +722,19 @@ fn expand_cluster(
                     info.address_offset,
                     &description,
                 );
-                let mut accessors = Vec::with_capacity((array_info.dim + 1) as _);
                 let first_name = svd::array::names(info, array_info).next().unwrap();
                 let note = (array_info.indexes().next().unwrap() != "0").then(||
                     format!("<div class=\"warning\">`n` is the index of {0} in the array. `n == 0` corresponds to `{first_name}` {0}.</div>", "cluster")
                 );
-                accessors.push(Accessor::Array(ArrayAccessor {
+                let accessors = vec![Accessor::Array(ArrayAccessor {
                     doc,
-                    name: accessor_name.clone(),
+                    name: accessor_name,
                     ty: ty.clone(),
                     offset: info.address_offset,
                     dim: array_info.dim,
                     increment: array_info.dim_increment,
                     note,
-                }));
-                if !sequential_indexes_from0 || !ends_with_index {
-                    for (i, ci) in svd::cluster::expand(info, array_info).enumerate() {
-                        let idx_name = ident(&ci.name, config, "cluster_accessor", span);
-                        let doc = make_comment(
-                            cluster_size,
-                            ci.address_offset,
-                            ci.description.as_deref().unwrap_or(&ci.name),
-                        );
-                        accessors.push(Accessor::ArrayElem(ArrayElemAccessor {
-                            doc,
-                            name: idx_name,
-                            ty: ty.clone(),
-                            basename: accessor_name.clone(),
-                            i,
-                        }));
-                    }
-                }
+                })];
                 cluster_expanded.push(RegisterBlockField {
                     offset: info.address_offset,
                     size: if array_convertible {
@@ -822,7 +810,6 @@ fn expand_register(
             })
         }
         Register::Array(info, array_info) => {
-            let ends_with_index = info.name.ends_with("[%s]") || info.name.ends_with("%s");
             let sequential_addresses = (array_info.dim == 1)
                 || (register_size == array_info.dim_increment * BITS_PER_BYTE);
             let disjoint_sequential_addresses = (array_info.dim == 1)
@@ -878,42 +865,19 @@ fn expand_register(
                     info.address_offset,
                     description,
                 );
-                let mut accessors = Vec::with_capacity((array_info.dim + 1) as _);
                 let first_name = svd::array::names(info, array_info).next().unwrap();
                 let note = (array_info.indexes().next().unwrap() != "0").then(||
                     format!("<div class=\"warning\">`n` is the index of {0} in the array. `n == 0` corresponds to `{first_name}` {0}.</div>", "register")
                 );
-                accessors.push(Accessor::Array(ArrayAccessor {
+                let accessors = vec![Accessor::Array(ArrayAccessor {
                     doc,
-                    name: accessor_name.clone(),
+                    name: accessor_name,
                     ty: ty.clone(),
                     offset: info.address_offset,
                     dim: array_info.dim,
                     increment: array_info.dim_increment,
                     note,
-                }));
-                if !sequential_indexes_from0 || !ends_with_index {
-                    for (i, ri) in svd::register::expand(info, array_info).enumerate() {
-                        let idx_name = ident(
-                            &util::fullname(&ri.name, &info.alternate_group, config.ignore_groups),
-                            config,
-                            "register_accessor",
-                            span,
-                        );
-                        let doc = make_comment(
-                            register_size,
-                            ri.address_offset,
-                            ri.description.as_deref().unwrap_or(&ri.name),
-                        );
-                        accessors.push(Accessor::ArrayElem(ArrayElemAccessor {
-                            doc,
-                            name: idx_name,
-                            ty: ty.clone(),
-                            basename: accessor_name.clone(),
-                            i,
-                        }));
-                    }
-                };
+                })];
                 register_expanded.push(RegisterBlockField {
                     offset: info.address_offset,
                     size: if array_convertible {
