@@ -74,48 +74,51 @@ raw_reg!(u16, 16, mask_u16);
 raw_reg!(u32, 32, mask_u32);
 raw_reg!(u64, 64, mask_u64);
 
-/// Raw register type
-pub trait RegisterSpec {
+/// Access marker of read-only registers
+pub struct ReadOnly;
+/// Access marker of write-only registers
+pub struct WriteOnly;
+/// Access marker of read-write registers
+pub struct ReadWrite;
+
+/// Implemented by the access markers of readable registers.
+///
+/// Readable registers have the `read` method. Registers that are also writable have `modify`.
+pub trait Read {}
+/// Implemented by the access markers of writable registers.
+///
+/// Writable registers have the `write`, `write_with_zero` and `reset` methods.
+pub trait Write {}
+
+impl Read for ReadOnly {}
+impl Read for ReadWrite {}
+impl Write for WriteOnly {}
+impl Write for ReadWrite {}
+
+/// Describes a register.
+///
+/// # Safety
+///
+/// `R` and `W` must be `#[repr(transparent)]` wrappers around `Ux`, or `()` if the register
+/// cannot be read or written.
+pub unsafe trait RegisterSpec {
     /// Raw register type (`u8`, `u16`, `u32`, ...).
     type Ux: RawReg;
-}
 
-/// Raw field type
-pub trait FieldSpec: Sized {
-    /// Raw field type (`u8`, `u16`, `u32`, ...).
-    type Ux: Copy + core::fmt::Debug + PartialEq + From<Self>;
-}
+    /// Access marker: [`ReadOnly`], [`WriteOnly`] or [`ReadWrite`].
+    type Access;
 
-/// Marker for fields with fixed values
-pub trait IsEnum: FieldSpec {}
-
-/// Trait implemented by readable registers to enable the `read` method.
-///
-/// Registers marked with `Writable` can be also be `modify`'ed.
-///
-/// # Safety
-///
-/// `R` must be a `#[repr(transparent)]` wrapper around `Self::Ux`.
-pub unsafe trait Readable: RegisterSpec {
     /// Register reader
     type R;
-}
 
-/// Trait implemented by writeable registers.
-///
-/// This enables the  `write`, `write_with_zero` and `reset` methods.
-///
-/// Registers marked with `Readable` can be also be `modify`'ed.
-///
-/// # Safety
-///
-/// `W` must be a `#[repr(transparent)]` wrapper around `Self::Ux`.
-pub unsafe trait Writable: RegisterSpec {
     /// Register writer
     type W;
 
-    /// Is it safe to write any bits to register
-    type Safety;
+    /// Reset value of the register.
+    ///
+    /// This value is the initial value for the `write` method. It can also be directly written to
+    /// the register by using the `reset` method.
+    const RESET_VALUE: Self::Ux = Self::Ux::ZERO;
 
     /// Specifies the register bits that are not changed if you pass `1` and are changed if you pass `0`
     const ZERO_TO_MODIFY_FIELDS_BITMAP: Self::Ux = Self::Ux::ZERO;
@@ -132,49 +135,44 @@ pub unsafe trait Writable: RegisterSpec {
     unsafe fn set_bits(w: &mut Self::W, bits: Self::Ux)
     where
         Self: Sized,
+        Self::Access: Write,
     {
         *writer_bits_mut::<Self>(w) = bits;
     }
 }
 
-/// Reset value of the register.
-///
-/// This value is the initial value for the `write` method. It can also be directly written to the
-/// register by using the `reset` method.
-pub trait Resettable: RegisterSpec {
-    /// Reset value of the register.
-    const RESET_VALUE: Self::Ux = Self::Ux::ZERO;
-
-    /// Reset value of the register.
-    #[inline(always)]
-    fn reset_value() -> Self::Ux {
-        Self::RESET_VALUE
-    }
+/// Raw field type
+pub trait FieldSpec: Sized {
+    /// Raw field type (`u8`, `u16`, `u32`, ...).
+    type Ux: Copy + core::fmt::Debug + PartialEq + From<Self>;
 }
 
+/// Marker for fields with fixed values
+pub trait IsEnum: FieldSpec {}
+
 #[inline(always)]
-fn reader<REG: Readable>(bits: REG::Ux) -> REG::R {
+fn reader<REG: RegisterSpec>(bits: REG::Ux) -> REG::R {
     unsafe { core::mem::transmute_copy(&bits) }
 }
 
 #[inline(always)]
-fn writer<REG: Writable>(bits: REG::Ux) -> REG::W {
+fn writer<REG: RegisterSpec>(bits: REG::Ux) -> REG::W {
     unsafe { core::mem::transmute_copy(&bits) }
 }
 
 #[inline(always)]
-fn writer_bits<REG: Writable>(w: &REG::W) -> REG::Ux {
+fn writer_bits<REG: RegisterSpec>(w: &REG::W) -> REG::Ux {
     unsafe { core::mem::transmute_copy(w) }
 }
 
 #[inline(always)]
-fn writer_bits_mut<REG: Writable>(w: &mut REG::W) -> &mut REG::Ux {
+fn writer_bits_mut<REG: RegisterSpec>(w: &mut REG::W) -> &mut REG::Ux {
     unsafe { &mut *(w as *mut REG::W).cast::<REG::Ux>() }
 }
 
 #[doc(hidden)]
 pub mod raw {
-    use super::{marker, BitM, FieldSpec, Unsafe, Writable};
+    use super::{marker, BitM, FieldSpec, RegisterSpec, Unsafe};
 
     pub struct FieldReader<FI = u8>
     where
@@ -216,7 +214,7 @@ pub mod raw {
     #[must_use = "after creating `FieldWriter` you need to call field value setting method"]
     pub struct FieldWriter<'a, REG, const WI: u8, FI = u8, Safety = Unsafe>
     where
-        REG: Writable,
+        REG: RegisterSpec,
         FI: FieldSpec,
     {
         pub(crate) w: &'a mut REG::W,
@@ -226,7 +224,7 @@ pub mod raw {
 
     impl<'a, REG, const WI: u8, FI, Safety> FieldWriter<'a, REG, WI, FI, Safety>
     where
-        REG: Writable,
+        REG: RegisterSpec,
         FI: FieldSpec,
     {
         /// Creates a new instance of the writer
@@ -244,7 +242,7 @@ pub mod raw {
     #[must_use = "after creating `BitWriter` you need to call bit setting method"]
     pub struct BitWriter<'a, REG, FI = bool, M = BitM>
     where
-        REG: Writable,
+        REG: RegisterSpec,
         bool: From<FI>,
     {
         pub(crate) w: &'a mut REG::W,
@@ -254,7 +252,7 @@ pub mod raw {
 
     impl<'a, REG, FI, M> BitWriter<'a, REG, FI, M>
     where
-        REG: Writable,
+        REG: RegisterSpec,
         bool: From<FI>,
     {
         /// Creates a new instance of the writer
@@ -354,7 +352,7 @@ pub type FieldWriter<'a, REG, const WI: u8, FI = u8, Safety = Unsafe> =
 
 impl<REG, const WI: u8, FI, Safety> FieldWriter<'_, REG, WI, FI, Safety>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
 {
     /// Field width
@@ -375,7 +373,7 @@ where
 
 impl<'a, REG, const WI: u8, FI, Safety> FieldWriter<'a, REG, WI, FI, Safety>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
     REG::Ux: From<FI::Ux>,
 {
@@ -395,7 +393,7 @@ where
 
 impl<'a, REG, const WI: u8, FI> FieldWriter<'a, REG, WI, FI, Safe>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
     REG::Ux: From<FI::Ux>,
 {
@@ -409,7 +407,7 @@ where
 impl<'a, REG, const WI: u8, FI, const MIN: u64, const MAX: u64>
     FieldWriter<'a, REG, WI, FI, Range<MIN, MAX>>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
     REG::Ux: From<FI::Ux>,
     u64: From<FI::Ux>,
@@ -427,7 +425,7 @@ where
 
 impl<'a, REG, const WI: u8, FI, const MIN: u64> FieldWriter<'a, REG, WI, FI, RangeFrom<MIN>>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
     REG::Ux: From<FI::Ux>,
     u64: From<FI::Ux>,
@@ -445,7 +443,7 @@ where
 
 impl<'a, REG, const WI: u8, FI, const MAX: u64> FieldWriter<'a, REG, WI, FI, RangeTo<MAX>>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: FieldSpec,
     REG::Ux: From<FI::Ux>,
     u64: From<FI::Ux>,
@@ -463,7 +461,7 @@ where
 
 impl<'a, REG, const WI: u8, FI, Safety> FieldWriter<'a, REG, WI, FI, Safety>
 where
-    REG: Writable,
+    REG: RegisterSpec,
     FI: IsEnum,
     REG::Ux: From<FI::Ux>,
 {
@@ -484,7 +482,7 @@ macro_rules! bit_proxy {
 
         impl<'a, REG, FI> $writer<'a, REG, FI>
         where
-            REG: Writable,
+            REG: RegisterSpec,
             bool: From<FI>,
         {
             /// Field width
@@ -531,7 +529,7 @@ macro_rules! bit_op {
     ($writer:ident, $name:ident, $doc:literal, set) => {
         impl<'a, REG, FI> $writer<'a, REG, FI>
         where
-            REG: Writable,
+            REG: RegisterSpec,
             bool: From<FI>,
         {
             #[doc = $doc]
@@ -545,7 +543,7 @@ macro_rules! bit_op {
     ($writer:ident, $name:ident, $doc:literal, clear) => {
         impl<'a, REG, FI> $writer<'a, REG, FI>
         where
-            REG: Writable,
+            REG: RegisterSpec,
             bool: From<FI>,
         {
             #[doc = $doc]
@@ -642,8 +640,11 @@ impl<REG: RegisterSpec> Reg<REG> {
     }
 }
 
-impl<REG: Readable> Reg<REG> {
-    /// Reads the contents of a `Readable` register.
+impl<REG: RegisterSpec> Reg<REG>
+where
+    REG::Access: Read,
+{
+    /// Reads the contents of a readable register.
     ///
     /// You can read the raw contents of a register by using `bits`:
     /// ```ignore
@@ -661,8 +662,11 @@ impl<REG: Readable> Reg<REG> {
     }
 }
 
-impl<REG: Resettable + Writable> Reg<REG> {
-    /// Writes the reset value to `Writable` register.
+impl<REG: RegisterSpec> Reg<REG>
+where
+    REG::Access: Write,
+{
+    /// Writes the reset value to a writable register.
     ///
     /// Resets the register to its initial state.
     #[inline(always)]
@@ -670,7 +674,7 @@ impl<REG: Resettable + Writable> Reg<REG> {
         self.set(REG::RESET_VALUE)
     }
 
-    /// Writes bits to a `Writable` register.
+    /// Writes bits to a writable register.
     ///
     /// Fields that the closure does not write keep their reset value.
     #[inline(always)]
@@ -688,7 +692,7 @@ impl<REG: Resettable + Writable> Reg<REG> {
         value
     }
 
-    /// Writes bits to a `Writable` register and produces a value.
+    /// Writes bits to a writable register and produces a value.
     #[inline(always)]
     pub fn from_write<F, T>(&self, f: F) -> T
     where
@@ -702,10 +706,8 @@ impl<REG: Resettable + Writable> Reg<REG> {
         self.set(writer_bits::<REG>(&w));
         result
     }
-}
 
-impl<REG: Writable> Reg<REG> {
-    /// Writes 0 to a `Writable` register.
+    /// Writes 0 to a writable register.
     ///
     /// Similar to `write`, but unused bits will contain 0.
     ///
@@ -724,7 +726,7 @@ impl<REG: Writable> Reg<REG> {
         value
     }
 
-    /// Writes 0 to a `Writable` register and produces a value.
+    /// Writes 0 to a writable register and produces a value.
     ///
     /// Similar to `write`, but unused bits will contain 0.
     ///
@@ -743,7 +745,10 @@ impl<REG: Writable> Reg<REG> {
     }
 }
 
-impl<REG: Readable + Writable> Reg<REG> {
+impl<REG: RegisterSpec> Reg<REG>
+where
+    REG::Access: Read + Write,
+{
     /// Modifies the contents of the register by reading and then writing it.
     ///
     /// Other fields will have the value they had before the call to `modify`.
@@ -777,9 +782,29 @@ impl<REG: Readable + Writable> Reg<REG> {
         self.set(writer_bits::<REG>(&w));
         result
     }
+
+    /// Sets bits and then clears them again, with one read.
+    ///
+    /// First writes the current value with `f(w, true)` applied, then writes that value again
+    /// with `f(w, false)` applied. Use this to pulse reset or update bits.
+    ///
+    /// ```ignore
+    /// periph.reg().toggle(|w, en| w.update().bit(en));
+    /// ```
+    #[inline(always)]
+    pub fn toggle<F>(&self, f: F)
+    where
+        F: Fn(&mut REG::W, bool) -> &mut REG::W,
+    {
+        let bits = self.modify(|_, w| f(w, true));
+        self.write(|w| {
+            unsafe { REG::set_bits(w, bits) };
+            f(w, false)
+        });
+    }
 }
 
-impl<REG: Readable> core::fmt::Debug for crate::generic::Reg<REG>
+impl<REG: RegisterSpec<Access: Read>> core::fmt::Debug for crate::generic::Reg<REG>
 where
     REG::R: core::fmt::Debug,
 {

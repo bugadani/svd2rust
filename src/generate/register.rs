@@ -434,58 +434,37 @@ pub fn render_register_mod(
         read_action_docs(access.can_read(), register.read_action),
     );
 
+    let access_ty = match (can_read, can_write) {
+        (true, true) => quote!(ReadWrite),
+        (true, false) => quote!(ReadOnly),
+        (false, true) => quote!(WriteOnly),
+        (false, false) => unreachable!(),
+    };
+    let r_ty = if can_read { quote!(R) } else { quote!(()) };
+    let w_ty = if can_write { quote!(W) } else { quote!(()) };
+    let reset_value = properties
+        .reset_value
+        .and_then(util::hex_nonzero)
+        .map(|rv| quote!(const RESET_VALUE: #rty = #rv;));
+    let zero_to_modify_fields_bitmap = util::hex_nonzero(zero_to_modify_fields_bitmap)
+        .map(|bm| quote!(const ZERO_TO_MODIFY_FIELDS_BITMAP: #rty = #bm;));
+    let one_to_modify_fields_bitmap = util::hex_nonzero(one_to_modify_fields_bitmap)
+        .map(|bm| quote!(const ONE_TO_MODIFY_FIELDS_BITMAP: #rty = #bm;));
+
     mod_items.extend(quote! {
         #[doc = #doc]
         pub struct #regspec_ty;
 
-        impl crate::RegisterSpec for #regspec_ty {
+        unsafe impl crate::RegisterSpec for #regspec_ty {
             type Ux = #rty;
+            type Access = crate::#access_ty;
+            type R = #r_ty;
+            type W = #w_ty;
+            #reset_value
+            #zero_to_modify_fields_bitmap
+            #one_to_modify_fields_bitmap
         }
     });
-
-    if can_read {
-        let doc = format!("`read()` method returns [`{mod_ty}::R`](R) reader structure",);
-        mod_items.extend(quote! {
-            #[doc = #doc]
-            unsafe impl crate::Readable for #regspec_ty {
-                type R = R;
-            }
-        });
-    }
-    if can_write {
-        let safe_ty = register_safety.ident(rsize);
-
-        let doc = format!("`write(|w| ..)` method takes [`{mod_ty}::W`](W) writer structure",);
-
-        let zero_to_modify_fields_bitmap = util::hex_nonzero(zero_to_modify_fields_bitmap)
-            .map(|bm| quote!(const ZERO_TO_MODIFY_FIELDS_BITMAP: #rty = #bm;));
-        let one_to_modify_fields_bitmap = util::hex_nonzero(one_to_modify_fields_bitmap)
-            .map(|bm| quote!(const ONE_TO_MODIFY_FIELDS_BITMAP: #rty = #bm;));
-
-        mod_items.extend(quote! {
-            #[doc = #doc]
-            unsafe impl crate::Writable for #regspec_ty {
-                type W = W;
-                type Safety = crate::#safe_ty;
-                #zero_to_modify_fields_bitmap
-                #one_to_modify_fields_bitmap
-            }
-        });
-    }
-    if let Some(rv) = properties.reset_value.map(util::hex_nonzero) {
-        let doc = if let Some(rv) = &rv {
-            format!("`reset()` method sets {} to value {rv}", register.name)
-        } else {
-            format!("`reset()` method sets {} to value 0", register.name)
-        };
-        let rv = rv.map(|rv| quote!(const RESET_VALUE: #rty = #rv;));
-        mod_items.extend(quote! {
-            #[doc = #doc]
-            impl crate::Resettable for #regspec_ty {
-                #rv
-            }
-        });
-    }
     Ok(mod_items)
 }
 
@@ -1267,7 +1246,7 @@ pub fn fields(
                     quote! {
                         impl<'a, REG> #writer_generic
                         where
-                            REG: crate::Writable + crate::RegisterSpec,
+                            REG: crate::RegisterSpec,
                         {
                             #proxy_items
                         }
@@ -1276,7 +1255,7 @@ pub fn fields(
                     quote! {
                         impl<'a, REG> #writer_generic
                         where
-                            REG: crate::Writable + crate::RegisterSpec,
+                            REG: crate::RegisterSpec,
                             REG::Ux: From<#fty>
                         {
                             #proxy_items

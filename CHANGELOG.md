@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   types, and fields have no type aliases. `Periph` has `ADDRESS` instead of
   `PTR`/`ptr()`, and each peripheral has `regs()`. Generated crates no longer
   depend on `vcell`. `--atomics` is no longer supported
+- Merge `Readable`, `Writable` and `Resettable` into `RegisterSpec`. Its
+  `Access` type (`ReadOnly`, `WriteOnly` or `ReadWrite`) selects the `Reg`
+  methods. Registers without a reset value reset to 0
+- Add `Reg::toggle`, which sets bits and clears them again with one read
 
 ## [v0.37.1] - 2025-10-17
 
